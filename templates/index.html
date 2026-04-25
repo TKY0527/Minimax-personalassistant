@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Minimax Personal Assistant</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+    h1 { font-size: 1.3rem; }
+    #log { border: 1px solid #8883; border-radius: 8px; padding: 1rem; min-height: 320px; margin-bottom: 1rem; }
+    .msg { margin: 0.5rem 0; line-height: 1.4; }
+    .msg.user { text-align: right; }
+    .msg .bubble { display: inline-block; padding: 0.5rem 0.75rem; border-radius: 10px; background: #8881; max-width: 85%; white-space: pre-wrap; }
+    .msg.user .bubble { background: #3b82f633; }
+    .controls { display: flex; gap: 0.5rem; align-items: center; }
+    #input { flex: 1; padding: 0.6rem; border-radius: 8px; border: 1px solid #8884; font: inherit; }
+    button { padding: 0.6rem 1rem; border-radius: 8px; border: 1px solid #8884; background: transparent; font: inherit; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .row { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.75rem; font-size: 0.9rem; }
+    label { display: flex; gap: 0.35rem; align-items: center; }
+    audio { width: 100%; margin-top: 0.35rem; }
+  </style>
+</head>
+<body>
+  <h1>Minimax Personal Assistant</h1>
+
+  <div class="row">
+    <label><input type="checkbox" id="tts" checked /> Speak replies</label>
+    <label>Voice:
+      <input id="voice" type="text" value="{{ default_voice }}" size="20" />
+    </label>
+  </div>
+
+  <div id="log" aria-live="polite"></div>
+
+  <div class="controls">
+    <input id="input" type="text" placeholder="Ask something..." autocomplete="off" />
+    <button id="send">Send</button>
+  </div>
+
+  <script>
+    const log = document.getElementById('log');
+    const input = document.getElementById('input');
+    const sendBtn = document.getElementById('send');
+    const ttsToggle = document.getElementById('tts');
+    const voiceInput = document.getElementById('voice');
+
+    const history = [];
+
+    function addMessage(role, text) {
+      const wrap = document.createElement('div');
+      wrap.className = 'msg ' + role;
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+      bubble.textContent = text;
+      wrap.appendChild(bubble);
+      log.appendChild(wrap);
+      log.scrollTop = log.scrollHeight;
+      return wrap;
+    }
+
+    function hexToBlob(hex, mime) {
+      const bytes = new Uint8Array(hex.length / 2);
+      for (let i = 0; i < bytes.length; i++) {
+        bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+      }
+      return new Blob([bytes], { type: mime });
+    }
+
+    async function speak(text, container) {
+      try {
+        const resp = await fetch('/api/speak', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, voice_id: voiceInput.value.trim() }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || 'tts failed');
+        const blob = hexToBlob(data.audio_hex, 'audio/' + data.format);
+        const url = URL.createObjectURL(blob);
+        const audio = document.createElement('audio');
+        audio.controls = true;
+        audio.autoplay = true;
+        audio.src = url;
+        container.appendChild(audio);
+      } catch (e) {
+        const note = document.createElement('div');
+        note.style.fontSize = '0.8rem';
+        note.style.opacity = '0.7';
+        note.textContent = '(audio unavailable: ' + e.message + ')';
+        container.appendChild(note);
+      }
+    }
+
+    async function send() {
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      sendBtn.disabled = true;
+
+      addMessage('user', text);
+      history.push({ role: 'user', content: text });
+
+      const thinking = addMessage('assistant', '...');
+      try {
+        const resp = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messages: history }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || 'chat failed');
+        thinking.querySelector('.bubble').textContent = data.reply;
+        history.push({ role: 'assistant', content: data.reply });
+        if (ttsToggle.checked) await speak(data.reply, thinking);
+      } catch (e) {
+        thinking.querySelector('.bubble').textContent = 'Error: ' + e.message;
+      } finally {
+        sendBtn.disabled = false;
+        input.focus();
+      }
+    }
+
+    sendBtn.addEventListener('click', send);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+    });
+  </script>
+</body>
+</html>
